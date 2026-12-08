@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.4 - 2026-12-08 08:31:38Z
+
+### ⚙️ Miscellaneous Tasks
+
+- *(dependencies)* Update dependencies
+
 ## 0.3.3 - 2026-12-04 09:59:48Z
 
 ### ⚙️ Miscellaneous Tasks
