@@ -21,7 +21,7 @@ exclude = [".env", "tarpaulin-report.html", "tarpaulin-report.json"]
 bytes = "1.12.2"
 derive_builder = "0.20.2"
 derive_more = { version = "2.1.1", features = ["debug", "display", "from_str"] }
-fs-err = "3.3.2"
+fs-err = "3.3.3"
 percent-encoding = "2.3.2"
 # The TLS backend is deliberately left unconfigured: pulling in reqwest's
 # default features would force a stack on every consumer. Add reqwest as your
@@ -32,15 +32,15 @@ reqwest = { version = "0.13.5", default-features = false, features = [
     "cookies",
     "json",
 ] }
-roxmltree = "0.21.2"
+roxmltree = "0.21.3"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 serde_path_to_error = "0.1.20"
-thiserror = { version = "2.0.21" }
+thiserror = { version = "2.0.23" }
 time = { version = "0.3.55", features = ["macros", "serde", "serde-human-readable"] }
-tokio = { version = "1.54.1", features = ["time"] }
+tokio = { version = "1.55.0", features = ["time"] }
 toml = "1.2.3"
-tracing = { version = "0.1.44" }
+tracing = { version = "0.1.45" }
 url = "2.5.9"
 
 [dev-dependencies]
@@ -53,7 +53,7 @@ reqwest = { version = "0.13.5", default-features = false, features = [
     "http2",
     "rustls",
 ] }
-tokio = { version = "1.54.1", features = ["macros", "net", "rt", "time"] }
+tokio = { version = "1.55.0", features = ["macros", "net", "rt", "time"] }
 tracing-test = "0.2.6"
 
 [profile.release]
