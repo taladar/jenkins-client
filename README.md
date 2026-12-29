@@ -35,7 +35,7 @@ certificate, a client certificate, a custom crypto provider — is configured
 there too, with reqwest's own API. There is deliberately no `ca_certificate`
 setting in this crate's config for that reason.
 
-Two client settings matter to this crate:
+Three client settings matter to this crate:
 
 - Build it with `.cookie_store(true)` **if you intend to trigger builds**.
   Jenkins' `StrictCrumbIssuer` ties a CSRF crumb to the session it was issued
@@ -43,6 +43,9 @@ Two client settings matter to this crate:
   is rejected. Read-only use does not need it.
 - Set a `.user_agent(..)` so your traffic is identifiable in the controller's
   access log.
+- Set a `.pool_idle_timeout(..)` below the server's keep-alive timeout (5
+  seconds by default in Apache) **if you poll**. Otherwise a request can go out
+  on a connection the server is just closing.
 
 ## What it can do
 
@@ -167,9 +170,14 @@ anonymous = true
 
 Note there is no TLS-related key here; see "TLS is your choice" above.
 
-Read-only `GET` requests are sent straight through. State-changing requests
-carry a CSRF crumb, which is fetched lazily, cached, shared between clones of
-the client and refreshed once if Jenkins rejects it.
+Read-only `GET` requests are retried up to twice, after 100 ms and 500 ms, if
+the connection fails before a complete response arrived. Error statuses and
+timeouts are not retried.
+
+State-changing requests are never retried after a connection failure, because
+Jenkins may already have acted on them. They carry a CSRF crumb, which is
+fetched lazily, cached, shared between clones of the client and refreshed once
+if Jenkins rejects it.
 
 ## Tests
 

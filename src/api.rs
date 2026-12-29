@@ -24,6 +24,7 @@ pub mod view;
 use std::borrow::Cow;
 use std::str::from_utf8;
 use std::sync::{Arc, PoisonError, RwLock};
+use std::time::Duration;
 
 use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use reqwest::Method;
@@ -341,6 +342,36 @@ fn is_crumb_rejection(error: &crate::Error) -> bool {
     }
 }
 
+/// how long to wait before each retry of a `GET` request that failed in
+/// transport, so the length of this list is also the number of retries
+///
+/// The usual cause is a keep-alive connection the server closed just as the
+/// request went out, which a new connection fixes right away.
+const GET_RETRY_DELAYS: [Duration; 2] = [Duration::from_millis(100), Duration::from_millis(500)];
+
+/// whether a request failed in transport, so that no complete response was
+/// received
+///
+/// A timeout is left out: the caller chose how long to wait, and retrying would
+/// multiply that.
+fn is_transport_error(error: &crate::Error) -> bool {
+    match *error {
+        crate::Error::ReqwestError(ref e) => {
+            !e.is_timeout() && (e.is_request() || e.is_body() || e.is_decode())
+        }
+        _ => false,
+    }
+}
+
+/// log a request that got no usable response and is not retried
+///
+/// Error statuses are already logged where the response is read.
+fn log_request_error(error: &crate::Error) {
+    if let crate::Error::ReqwestError(ref e) = *error {
+        tracing::error!("Jenkins request error: {e:?}");
+    }
+}
+
 /// deserialize a 2xx JSON response body via [serde_path_to_error] and log the
 /// offending fragment of the response on failure
 pub(crate) fn parse_json_response_body<R>(response_body: &[u8]) -> Result<R, crate::Error>
@@ -459,7 +490,7 @@ macro_rules! client_impl {
             /// dependency, enable the TLS features you want there and pass the
             /// resulting client in.
             ///
-            /// Two settings on that client matter here:
+            /// Three settings on that client matter here:
             ///
             /// - Build it with `.cookie_store(true)` if you intend to trigger
             ///   builds. Jenkins' `StrictCrumbIssuer` ties a CSRF crumb to the
@@ -468,6 +499,11 @@ macro_rules! client_impl {
             ///   rejected. Read-only use does not need it.
             /// - Set a `.user_agent(..)` so your traffic is identifiable in the
             ///   controller's access log.
+            /// - Set a `.pool_idle_timeout(..)` below the keep-alive timeout
+            ///   of the server (5 seconds by default in Apache) if you poll.
+            ///   Otherwise a request can go out on a connection the server is
+            ///   just closing. `GET` requests are retried in that case, but
+            ///   state-changing ones are not.
             ///
             /// # Errors
             ///
@@ -509,6 +545,9 @@ macro_rules! client_impl {
 
             /// perform a single HTTP request without consulting the crumb
             /// cache and without any refresh or retry logic
+            ///
+            /// Transport errors are left for the caller to log, because only
+            /// the caller knows whether there will be another attempt.
             $($async)* fn rest_single_attempt(
                 &self,
                 method: Method,
@@ -545,11 +584,7 @@ macro_rules! client_impl {
                 } else {
                     req
                 };
-                let result = req.send() $($await)*;
-                if let Err(ref e) = result {
-                    tracing::error!(%url, %method, "Jenkins send error: {e:?}");
-                }
-                let result = result?;
+                let result = req.send() $($await)*?;
                 let status = result.status();
                 let headers = result.headers().clone();
                 let response_body = result.bytes() $($await)*?;
@@ -561,14 +596,58 @@ macro_rules! client_impl {
                 Ok((status, headers, response_body))
             }
 
+            /// perform a read-only `GET` request, retrying it if it fails in
+            /// transport
+            ///
+            /// Responses with an error status are not retried, those are an
+            /// answer.
+            $($async)* fn rest_get(
+                &self,
+                endpoint: &str,
+                parameters: &QueryParams<'_>,
+                mime_type_and_body: Option<(&'static str, Vec<u8>)>,
+            ) -> Result<(reqwest::StatusCode, reqwest::header::HeaderMap, bytes::Bytes), crate::Error> {
+                for delay in GET_RETRY_DELAYS {
+                    let result = self
+                        .rest_single_attempt(
+                            Method::GET,
+                            endpoint,
+                            parameters,
+                            mime_type_and_body.clone(),
+                            None,
+                        )
+                        $($await)*;
+                    match result {
+                        Err(ref e) if is_transport_error(e) => {
+                            tracing::warn!(
+                                endpoint,
+                                "Jenkins request failed, retrying it in {delay:?}: {e:?}"
+                            );
+                        }
+                        other => return other.inspect_err(log_request_error),
+                    }
+                    ($sleep)(delay) $($await)*;
+                }
+                self.rest_single_attempt(
+                    Method::GET,
+                    endpoint,
+                    parameters,
+                    mime_type_and_body,
+                    None,
+                )
+                $($await)*
+                .inspect_err(log_request_error)
+            }
+
             /// the common choke point all REST API calls go through
             ///
-            /// Read-only `GET` requests need no CSRF crumb and are sent
-            /// straight through. State-changing requests get the cached crumb
-            /// (lazily fetching one if the cache is empty) and, because a
-            /// crumb is only valid for as long as its session, are retried
-            /// exactly once with a freshly fetched crumb if Jenkins rejects
-            /// the first attempt with a crumb-specific 403.
+            /// Read-only `GET` requests need no CSRF crumb and are retried if
+            /// they fail in transport. State-changing requests are not, since
+            /// Jenkins may have acted on them before the connection broke.
+            /// They get the cached crumb (lazily fetching one if the cache is
+            /// empty) and, because a crumb is only valid for as long as its
+            /// session, are retried exactly once with a freshly fetched crumb
+            /// if Jenkins rejects the first attempt with a crumb-specific 403.
             $($async)* fn rest(
                 &self,
                 method: Method,
@@ -578,7 +657,7 @@ macro_rules! client_impl {
             ) -> Result<(reqwest::StatusCode, reqwest::header::HeaderMap, bytes::Bytes), crate::Error> {
                 if method == Method::GET {
                     return self
-                        .rest_single_attempt(method, endpoint, &parameters, mime_type_and_body, None)
+                        .rest_get(endpoint, &parameters, mime_type_and_body)
                         $($await)*;
                 }
                 let crumb = self.ensure_crumb() $($await)*?;
@@ -619,8 +698,9 @@ macro_rules! client_impl {
                             crumb.as_ref(),
                         )
                         $($await)*
+                        .inspect_err(log_request_error)
                     }
-                    other => other,
+                    other => other.inspect_err(log_request_error),
                 }
             }
 
@@ -646,13 +726,7 @@ macro_rules! client_impl {
             /// cache shared between clones of this client
             $($async)* fn fetch_and_cache_crumb(&self) -> Result<Option<Crumb>, crate::Error> {
                 let result = self
-                    .rest_single_attempt(
-                        Method::GET,
-                        CRUMB_ENDPOINT,
-                        &QueryParams::default(),
-                        None,
-                        None,
-                    )
+                    .rest_get(CRUMB_ENDPOINT, &QueryParams::default(), None)
                     $($await)*;
                 let (_status, _headers, response_body) = match result {
                     Ok(ok) => ok,
@@ -1321,8 +1395,8 @@ macro_rules! client_impl {
 
 /// the runtime client object for a Jenkins controller (blocking variant)
 ///
-/// Read-only `GET` requests are sent straight through. State-changing requests
-/// carry a CSRF crumb, which is fetched lazily, cached and shared between
+/// Read-only `GET` requests are retried up to twice if the connection fails.
+/// State-changing requests are not. They carry a CSRF crumb, which is fetched lazily, cached and shared between
 /// clones of this client, and refreshed once if Jenkins rejects it.
 #[derive(derive_more::Debug, Clone)]
 pub struct Jenkins {
@@ -1343,8 +1417,8 @@ pub struct Jenkins {
 
 /// the runtime client object for a Jenkins controller (async variant)
 ///
-/// Read-only `GET` requests are sent straight through. State-changing requests
-/// carry a CSRF crumb, which is fetched lazily, cached and shared between
+/// Read-only `GET` requests are retried up to twice if the connection fails.
+/// State-changing requests are not. They carry a CSRF crumb, which is fetched lazily, cached and shared between
 /// clones of this client, and refreshed once if Jenkins rejects it.
 #[derive(derive_more::Debug, Clone)]
 pub struct JenkinsAsync {

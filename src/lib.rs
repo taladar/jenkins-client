@@ -12,6 +12,8 @@ mod fixture_tests;
 pub mod job_config;
 #[cfg(test)]
 mod live_tests;
+#[cfg(test)]
+mod retry_tests;
 pub mod types;
 
 pub use api::{Endpoint, Jenkins, JenkinsAsync, ParamValue, QueryParams, ReturnsJsonResponse};
