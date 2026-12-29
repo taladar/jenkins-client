@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.7 - 2026-12-29 16:00:49Z
+
+### 🐛 Bug Fixes
+
+- *(api)* Retry GET requests if the connection fails
+
 ## 0.3.6 - 2026-12-23 10:49:34Z
 
 ### ⚙️ Miscellaneous Tasks
